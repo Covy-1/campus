@@ -1,0 +1,122 @@
+name: Campus verification
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-fast:
+    runs-on: ubuntu-latest
+    container: maven:3.9.9-eclipse-temurin-21
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile, run unit and architecture tests
+        run: mvn -B -ntp -f campus-backend/pom.xml '-Dtest=*Test,*Tests' -Dsurefire.failIfNoSpecifiedTests=false clean test
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: campus-frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.1'
+          cache: npm
+          cache-dependency-path: campus-frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
+  middleware-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: campus-ci
+      TZ: Asia/Shanghai
+      COMPOSE_FILE: compose.yaml:campus-backend/docker/compose.test.yaml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: campus-backend/**/pom.xml
+      - name: Install Maven 3.9.9
+        run: |
+          cd "$RUNNER_TEMP"
+          archive=apache-maven-3.9.9-bin.tar.gz
+          url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/$archive"
+          curl -fsSLO "$url"
+          curl -fsSLO "$url.sha512"
+          printf '%s  %s\n' "$(<"$archive.sha512")" "$archive" | sha512sum -c -
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/apache-maven-3.9.9/bin" >> "$GITHUB_PATH"
+      - name: Create isolated credentials
+        run: |
+          value=$(openssl rand -hex 24)
+          echo "::add-mask::$value"
+          echo "SPRING_DATASOURCE_PASSWORD=$value" >> "$GITHUB_ENV"
+      - name: Start isolated dependencies
+        run: |
+          docker compose config --quiet
+          docker compose up -d --wait --wait-timeout 120 mysql redis rabbitmq
+      - name: Require all critical suites to run
+        run: |
+          export MYSQL_CONTAINER=$(docker compose ps -q mysql)
+          bash campus-backend/scripts/verify-critical-it.sh
+      - name: Verify RabbitMQ delay and notifications
+        run: |
+          export CAMPUS_RABBITMQ_TEST_PASSWORD="$SPRING_DATASOURCE_PASSWORD"
+          mvn -B -ntp -f campus-backend/pom.xml -pl campus-worker -am \
+            -Dtest=RabbitMqDelayIT -Dsurefire.failIfNoSpecifiedTests=false \
+            -Drabbitmq.integration=true -Dit.rabbitmq.port=5673 -Dit.rabbitmq.username=campus test
+          cd campus-backend
+          python3 scripts/check-it-results.py RabbitMqDelayIT
+      - name: Show dependency status on failure
+        if: failure()
+        run: docker compose ps --all
+      - name: Stop isolated dependencies
+        if: always()
+        run: docker compose down --volumes
+
+  compose-demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: campus-flow-ci
+      CAMPUS_DEMO_PORT: '15173'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create isolated credentials
+        run: |
+          value=$(openssl rand -hex 24)
+          echo "::add-mask::$value"
+          echo "SPRING_DATASOURCE_PASSWORD=$value" >> "$GITHUB_ENV"
+      - name: Verify cold start and business lifecycle
+        run: |
+          docker compose config --quiet
+          docker compose up -d --build --wait --wait-timeout 180
+          python3 tests/e2e/verify-order-flow.py --base "http://127.0.0.1:$CAMPUS_DEMO_PORT" --state-file "$RUNNER_TEMP/demo-state.json"
+      - name: Verify data after recreating services with existing volumes
+        run: |
+          docker compose down
+          docker compose up -d --wait --wait-timeout 180
+          python3 tests/e2e/verify-order-flow.py --base "http://127.0.0.1:$CAMPUS_DEMO_PORT" --state-file "$RUNNER_TEMP/demo-state.json" --check-after-restart
+      - name: Show service status on failure
+        if: failure()
+        run: docker compose ps --all
+      - name: Stop the isolated demo
+        if: always()
+        run: docker compose down --volumes

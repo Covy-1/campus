@@ -1,0 +1,32 @@
+package com.campus.domain.grab.model;
+
+import java.time.Instant;
+
+/**
+ * 抢单记录。
+ * uk_errand_round_seq(errand_id, round, seq) 保证同一轮内一个名额只能被占一次（INV-1）；
+ * uk_errand_round_user(errand_id, round, runner_id) 保证同一轮内一个用户只占一个名额（INV-2）。
+ * 这两个唯一索引是防超卖的最后一道防线——即使 Redis 判错，数据库也不会让第二个人成功。
+ *
+ * 为什么索引里必须带 round：任务超时流转或回退后 round 自增，
+ * 旧轮次的记录不会阻挡新轮次的抢单。
+ */
+public record GrabRecord(long id, long campusId, long errandId, long runnerId, int seq, int round,
+                         GrabResultType result, Instant createdAt, Long requestRecordId) {
+    public GrabRecord(long id, long campusId, long errandId, long runnerId, int seq, int round,
+                      GrabResultType result, Instant createdAt) {
+        this(id, campusId, errandId, runnerId, seq, round, result, createdAt, null);
+    }
+
+    public static GrabRecord grabbed(long id, long campusId, long errandId, long runnerId, int seq, int round) {
+        return new GrabRecord(id, campusId, errandId, runnerId, seq, round, GrabResultType.GRABBED, Instant.now());
+    }
+
+    public static GrabRecord candidate(long id, long campusId, long errandId, long runnerId, int round) {
+        return new GrabRecord(id, campusId, errandId, runnerId, 0, round, GrabResultType.CANDIDATE, Instant.now());
+    }
+
+    public enum GrabResultType {
+        GRABBED, CANDIDATE, EXPIRED
+    }
+}

@@ -1,0 +1,40 @@
+services:
+  db-migrate:
+    image: redgate/flyway:11.8.2
+    command: [migrate]
+    environment:
+      FLYWAY_URL: jdbc:mysql://mysql:3306/${CAMPUS_DATABASE_NAME:-campus}?permitMysqlScheme=true&allowPublicKeyRetrieval=true
+      FLYWAY_USER: root
+      FLYWAY_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD}
+      FLYWAY_CONNECT_RETRIES: "10"
+      FLYWAY_BASELINE_ON_MIGRATE: "false"
+      FLYWAY_CLEAN_DISABLED: "true"
+    volumes:
+      - type: bind
+        source: ${CAMPUS_FLYWAY_SQL_DIR:-./migrations}
+        target: /flyway/sql
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  db-seed:
+    image: mysql:8.0.40
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        mysql -h mysql -uroot --default-character-set=utf8mb4 "$$MYSQL_DATABASE" < /seed/system.sql
+        if [ "$$CAMPUS_SEED_DEMO" = "true" ]; then
+          mysql -h mysql -uroot --default-character-set=utf8mb4 "$$MYSQL_DATABASE" < /seed/demo.sql
+        fi
+    environment:
+      MYSQL_DATABASE: ${CAMPUS_DATABASE_NAME:-campus}
+      CAMPUS_SEED_DEMO: "false"
+      MYSQL_PWD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD}
+    volumes:
+      - ./seeds:/seed:ro
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully

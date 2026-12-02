@@ -1,0 +1,83 @@
+# 集成测试连接独立的 MySQL 和 Redis。
+# 测试身份可通过请求头指定，消息投递由专门的中间件测试覆盖。
+server:
+  port: 8080
+  tomcat:
+    threads:
+      max: 200
+    accept-count: 500
+
+spring:
+  application:
+    name: campus-api
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3307/campus_test?useSSL=false&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true
+    username: root
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      connection-timeout: 3000
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6380
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      lettuce:
+        pool:
+          max-active: 64
+          max-idle: 32
+          min-idle: 8
+      timeout: 2000ms
+
+campus:
+  worker-id: 1
+  auth:
+    jwt-secret: ${CAMPUS_JWT_SECRET:}
+    allow-header-identity: true
+    arbitrator-id: 9001
+    session-ttl-minutes: 120
+    refresh-ttl-minutes: 10080
+  settle:
+    commission-rate: 0.05
+    auto-settle-seconds: 86400
+  mq:
+    enabled: false
+  timeout:
+    confirm-seconds: 300
+    max-transfer-rounds: 5
+  grab:
+    runner-limit:
+      # 业务集成测试验证并发约束，限流预算由独立用例覆盖。
+      rate: 10000
+      burst: 10000
+      errand-rate: 10000
+      errand-burst: 10000
+      query-rate: 10000
+      query-burst: 10000
+    limit:
+      # 关闭入口限流，直接验证 Redis Lua 与 MySQL 条件更新的并发约束
+      enabled: false
+      per-second: 500
+  credit:
+    # 测试库被各测试类共享，跑腿的在途任务会跨测试累积，
+    # 上限放宽到 1000 避免 L2 资格校验干扰无关测试（生产保持 5）
+    max-ongoing: 1000
+    calibration-cron: "0 0 3 * * ?"
+    calibration-batch-size: 1000
+  cache:
+    enabled: true
+    shards: 4                 # 热 Key 分片数：读随机挑一片，失效时全片删
+    ttl-seconds: 600          # 物理 TTL 10 分钟
+    jitter-seconds: 120       # ±2 分钟随机抖动，防雪崩（大批 key 同时到期）
+    empty-ttl-seconds: 60     # 空值缓存 TTL，防穿透
+    double-delete-ms: 500     # 延迟双删间隔
+    double-delete-enabled: true
+    bloom-enabled: true
+    redisson-pool-size: 16    # 与 Lettuce 池分开，避免叠加打满 Redis
+  web:
+    cors-origins: http://localhost:5173,http://127.0.0.1:5173
+
+logging:
+  level:
+    com.campus: INFO

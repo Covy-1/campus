@@ -1,0 +1,132 @@
+name: campus
+
+x-backend-env: &backend-env
+  SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${CAMPUS_DATABASE_NAME:-campus}?sslMode=DISABLED&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+  SPRING_DATASOURCE_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD}
+  SPRING_DATA_REDIS_HOST: redis
+  SPRING_DATA_REDIS_PORT: "6379"
+  SPRING_RABBITMQ_HOST: rabbitmq
+  SPRING_RABBITMQ_USERNAME: ${CAMPUS_RABBITMQ_USERNAME:-campus}
+  SPRING_RABBITMQ_PASSWORD: ${CAMPUS_RABBITMQ_PASSWORD:-${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD}}
+  CAMPUS_RABBITMQ_QUEUE_PREFIX: ${CAMPUS_RABBITMQ_QUEUE_PREFIX:-campus.delay}
+  CAMPUS_GRAB_PROJECTION_KEY_PREFIX: ${CAMPUS_GRAB_PROJECTION_KEY_PREFIX:-campus:grab:v2}
+  JAVA_TOOL_OPTIONS: -Duser.timezone=Asia/Shanghai
+
+x-backend-depends: &backend-depends
+  db-seed:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+
+services:
+  mysql:
+    image: mysql:8.0.40
+    environment:
+      MYSQL_DATABASE: ${CAMPUS_DATABASE_NAME:-campus}
+      MYSQL_ROOT_PASSWORD: ${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD}
+      MYSQL_ROOT_HOST: "%"
+      TZ: Asia/Shanghai
+    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci, --transaction-isolation=READ-COMMITTED, --max-connections=500]
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot "$$MYSQL_DATABASE" -e "SELECT 1" >/dev/null']
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    command: [redis-server, --appendonly, "yes", --maxmemory, 512mb, --maxmemory-policy, noeviction]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-management
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${CAMPUS_RABBITMQ_USERNAME:-campus}
+      RABBITMQ_DEFAULT_PASS: ${CAMPUS_RABBITMQ_PASSWORD:-${SPRING_DATASOURCE_PASSWORD:?Set SPRING_DATASOURCE_PASSWORD}}
+    volumes:
+      - rabbitmq-delay-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_running]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  db-migrate:
+    extends:
+      file: campus-backend/docker/compose.migrations.yaml
+      service: db-migrate
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  db-seed:
+    extends:
+      file: campus-backend/docker/compose.migrations.yaml
+      service: db-seed
+    environment:
+      CAMPUS_SEED_DEMO: "true"
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+
+  api:
+    build:
+      context: ./campus-backend
+      dockerfile: docker/Dockerfile
+      target: api
+    environment:
+      <<: *backend-env
+      SPRING_PROFILES_ACTIVE: local
+      CAMPUS_BIND_ADDRESS: 0.0.0.0
+      CAMPUS_AUTH_ISSUER: ${CAMPUS_AUTH_ISSUER:-campus-local}
+      MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_SHOW_COMPONENTS: always
+    depends_on: *backend-depends
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 3s
+      timeout: 8s
+      retries: 30
+      start_period: 10s
+
+  worker:
+    build:
+      context: ./campus-backend
+      dockerfile: docker/Dockerfile
+      target: worker
+    environment: *backend-env
+    depends_on: *backend-depends
+
+  frontend:
+    build:
+      context: ./campus-frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_CAMPUS_STORAGE_NAMESPACE: ${VITE_CAMPUS_STORAGE_NAMESPACE:-campus}
+    ports:
+      - "127.0.0.1:${CAMPUS_DEMO_PORT:-5173}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1/actuator/health/readiness"]
+      interval: 5s
+      timeout: 8s
+      retries: 15
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-delay-data:

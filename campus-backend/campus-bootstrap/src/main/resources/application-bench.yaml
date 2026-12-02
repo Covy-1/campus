@@ -1,0 +1,8 @@
+# 只能通过显式选择 profile 使用演示身份，不能用于生产。
+campus:
+  auth:
+    demo-login-enabled: true
+    allow-header-identity: true
+    session-namespace: bench
+    issuer: campus-bench
+    jwt-secret: ${CAMPUS_JWT_SECRET:}

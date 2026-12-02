@@ -1,0 +1,44 @@
+# 本地环境、身份和数据库连接
+.env
+.env.*
+!.env.example
+*.local
+application-local-mysql.yaml
+**/docker/identity.yaml
+*.pem
+*.key
+*.p12
+*.jks
+
+# 本机运行输出、报告和数据库备份
+**/verification/
+**/bench/reports/
+**/backups/
+**/db-dumps/
+**/coverage/
+**/logs/
+*.log
+*.rdb
+*.aof
+*.dump
+*.sql.gz
+*.bak
+
+# 构建及编辑器文件
+node_modules/
+dist/
+target/
+__pycache__/
+*.pyc
+*.tsbuildinfo
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 本地工作材料及 Compose 覆盖文件
+/local/
+/.archive/
+AGENTS.md
+HANDOFF.md
+/compose.*.yaml
